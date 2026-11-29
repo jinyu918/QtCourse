@@ -3,10 +3,13 @@
 #include <QFormLayout>
 #include <QFrame>
 #include <QLabel>
+#include <QHeaderView>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QVBoxLayout>
+#include <QTableView>
+#include <QToolBar>
 
 ClinicWindow::ClinicWindow(QSqlDatabase database, const QString &author)
     : accounts(database)
@@ -90,7 +93,7 @@ ClinicWindow::ClinicWindow(QSqlDatabase database, const QString &author)
     pages->addWidget(loginPage);
 
     auto *patientPage = new QWidget;
-    patientLayout = new QVBoxLayout(patientPage);
+    auto *patientLayout = new QVBoxLayout(patientPage);
     patientLayout->setContentsMargins(0, 0, 0, 0);
     auto *header = new QHBoxLayout;
     auto *heading = new QLabel(QStringLiteral("患者管理"));
@@ -100,7 +103,51 @@ ClinicWindow::ClinicWindow(QSqlDatabase database, const QString &author)
     auto *logout = new QPushButton(QStringLiteral("退出登录"));
     header->addWidget(logout);
     patientLayout->addLayout(header);
+    auto *toolbar = new QToolBar;
+    toolbar->setMovable(false);
+    searchInput = new QLineEdit;
+    searchInput->setObjectName("patientSearch");
+    searchInput->setPlaceholderText(QStringLiteral("姓名、编号、证件号码或手机号"));
+    searchInput->setMinimumWidth(260);
+    auto *searchButton = new QPushButton(QStringLiteral("查询"));
+    searchButton->setObjectName("searchButton");
+    auto *resetButton = new QPushButton(QStringLiteral("重置"));
+    resetButton->setObjectName("resetButton");
+    toolbar->addWidget(searchInput);
+    toolbar->addWidget(searchButton);
+    toolbar->addWidget(resetButton);
+    patientLayout->addWidget(toolbar);
+
+    patients = new PatientModel(database, this);
+    patientTable = new QTableView;
+    patientTable->setObjectName("patientTable");
+    patientTable->setModel(patients);
+    patientTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    patientTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    patientTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    patientTable->setAlternatingRowColors(true);
+    patientTable->verticalHeader()->hide();
+    patientTable->verticalHeader()->setDefaultSectionSize(34);
+    patientTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    patientTable->horizontalHeader()->setStretchLastSection(true);
+    patientLayout->addWidget(patientTable, 1);
+    patientStatus = new QLabel;
+    patientStatus->setObjectName("patientStatus");
+    patientStatus->setTextFormat(Qt::PlainText);
+    patientStatus->setWordWrap(true);
+    patientLayout->addWidget(patientStatus);
     pages->addWidget(patientPage);
+
+    const auto applySearch = [this] {
+        activeSearch = searchInput->text().trimmed();
+        refreshPatients();
+    };
+    connect(searchInput, &QLineEdit::returnPressed, this, applySearch);
+    connect(searchButton, &QPushButton::clicked, this, applySearch);
+    connect(resetButton, &QPushButton::clicked, this, [this, applySearch] {
+        searchInput->clear();
+        applySearch();
+    });
 
     auto *footer = new QLabel(QStringLiteral("开发者  %1").arg(author));
     footer->setTextFormat(Qt::PlainText);
@@ -145,10 +192,25 @@ void ClinicWindow::submitLogin()
     password->clear();
     if (result == Accounts::Login::Accepted) {
         loginStatus->clear();
+        searchInput->clear();
+        activeSearch.clear();
+        refreshPatients();
         pages->setCurrentIndex(1);
         return;
     }
     loginStatus->setText(result == Accounts::Login::Rejected
                          ? QStringLiteral("用户名或密码错误。") : error);
     password->setFocus();
+}
+
+void ClinicWindow::refreshPatients()
+{
+    QString error;
+    if (!patients->refresh(activeSearch, error)) {
+        patients->clear();
+        patientStatus->setText(QStringLiteral("查询失败：%1").arg(error));
+        return;
+    }
+    patientStatus->setText(patients->rowCount() > 0 ? QStringLiteral("查询完成。")
+        : activeSearch.isEmpty() ? QStringLiteral("暂无患者记录。") : QStringLiteral("没有匹配的患者。"));
 }

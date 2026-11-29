@@ -1,6 +1,7 @@
 #pragma once
 
 #include "accounts.h"
+#include "patients.h"
 
 #include <QMainWindow>
 
@@ -8,7 +9,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QStackedWidget;
-class QVBoxLayout;
+class QTableView;
 
 class ClinicWindow : public QMainWindow
 {
@@ -18,6 +19,7 @@ public:
 private:
     void showLogin();
     void submitLogin();
+    void refreshPatients();
 
     Accounts accounts;
     bool setupRequired = false;
@@ -27,5 +29,9 @@ private:
     QLineEdit *username;
     QLineEdit *password;
     QPushButton *loginButton;
-    QVBoxLayout *patientLayout;
+    PatientModel *patients;
+    QTableView *patientTable;
+    QLineEdit *searchInput;
+    QLabel *patientStatus;
+    QString activeSearch;
 };
