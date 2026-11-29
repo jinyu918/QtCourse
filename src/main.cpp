@@ -1,8 +1,9 @@
 #include "database.h"
+#include "window.h"
 
 #include <QApplication>
 #include <QDir>
-#include <QLabel>
+#include <QSettings>
 #include <QMessageBox>
 #include <QStandardPaths>
 
@@ -30,8 +31,10 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    QLabel window(QStringLiteral("诊疗信息管理 · 数据库已连接"));
-    window.resize(520, 280);
+    QSettings settings(QDir(QCoreApplication::applicationDirPath()).filePath("author.ini"), QSettings::IniFormat);
+    const QString author = qEnvironmentVariable("CLINIC_AUTHOR",
+        settings.value("author", QStringLiteral("请设置 author.ini")).toString());
+    ClinicWindow window(database.connection(), author);
     window.show();
     return app.exec();
 }
