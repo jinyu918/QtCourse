@@ -1,0 +1,5 @@
+/build*/
+/实验材料/
+/实验3-QtSQL数据库模块与View-Model结构的使用_2026秋.docx
+*.pro.user*
+*.sqlite*
