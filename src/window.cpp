@@ -1,9 +1,12 @@
 #include "window.h"
+#include "patienteditor.h"
+#include "sexdelegate.h"
 
 #include <QFormLayout>
 #include <QFrame>
 #include <QLabel>
 #include <QHeaderView>
+#include <QMessageBox>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QStackedWidget>
@@ -116,6 +119,16 @@ ClinicWindow::ClinicWindow(QSqlDatabase database, const QString &author)
     toolbar->addWidget(searchInput);
     toolbar->addWidget(searchButton);
     toolbar->addWidget(resetButton);
+    toolbar->addSeparator();
+    auto *addButton = new QPushButton(QStringLiteral("新增"));
+    addButton->setObjectName("addPatient");
+    auto *editButton = new QPushButton(QStringLiteral("修改"));
+    editButton->setObjectName("editPatient");
+    auto *deleteButton = new QPushButton(QStringLiteral("删除"));
+    deleteButton->setObjectName("deletePatient");
+    toolbar->addWidget(addButton);
+    toolbar->addWidget(editButton);
+    toolbar->addWidget(deleteButton);
     patientLayout->addWidget(toolbar);
 
     patients = new PatientModel(database, this);
@@ -124,7 +137,8 @@ ClinicWindow::ClinicWindow(QSqlDatabase database, const QString &author)
     patientTable->setModel(patients);
     patientTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     patientTable->setSelectionMode(QAbstractItemView::SingleSelection);
-    patientTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    patientTable->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+    patientTable->setItemDelegateForColumn(PatientModel::Sex, new SexDelegate(patientTable));
     patientTable->setAlternatingRowColors(true);
     patientTable->verticalHeader()->hide();
     patientTable->verticalHeader()->setDefaultSectionSize(34);
@@ -137,6 +151,24 @@ ClinicWindow::ClinicWindow(QSqlDatabase database, const QString &author)
     patientStatus->setWordWrap(true);
     patientLayout->addWidget(patientStatus);
     pages->addWidget(patientPage);
+
+    const auto updateActions = [this, editButton, deleteButton] {
+        const bool selected = patientTable->selectionModel()->hasSelection();
+        editButton->setEnabled(selected);
+        deleteButton->setEnabled(selected);
+    };
+    connect(patientTable->selectionModel(), &QItemSelectionModel::selectionChanged, this, updateActions);
+    connect(patients, &QAbstractItemModel::modelReset, this, updateActions);
+    updateActions();
+    connect(addButton, &QPushButton::clicked, this, [this] { editPatient({}); });
+    connect(editButton, &QPushButton::clicked, this, [this] { editPatient(patientTable->currentIndex()); });
+    connect(deleteButton, &QPushButton::clicked, this, &ClinicWindow::deletePatient);
+    connect(patients, &PatientModel::inlineEditFinished, this, [this](const QString &error) {
+        if (error.isEmpty())
+            refreshPatients(QStringLiteral("性别已更新。"));
+        else
+            patientStatus->setText(QStringLiteral("修改失败：%1").arg(error));
+    }, Qt::QueuedConnection);
 
     const auto applySearch = [this] {
         activeSearch = searchInput->text().trimmed();
@@ -203,7 +235,7 @@ void ClinicWindow::submitLogin()
     password->setFocus();
 }
 
-void ClinicWindow::refreshPatients()
+void ClinicWindow::refreshPatients(const QString &notice)
 {
     QString error;
     if (!patients->refresh(activeSearch, error)) {
@@ -211,6 +243,42 @@ void ClinicWindow::refreshPatients()
         patientStatus->setText(QStringLiteral("查询失败：%1").arg(error));
         return;
     }
-    patientStatus->setText(patients->rowCount() > 0 ? QStringLiteral("查询完成。")
-        : activeSearch.isEmpty() ? QStringLiteral("暂无患者记录。") : QStringLiteral("没有匹配的患者。"));
+    const QString state = patients->rowCount() > 0 ? QStringLiteral("查询完成。")
+        : activeSearch.isEmpty() ? QStringLiteral("暂无患者记录。") : QStringLiteral("没有匹配的患者。");
+    patientStatus->setText(notice.isEmpty() ? state
+        : patients->rowCount() > 0 ? notice : notice + " " + state);
+}
+
+void ClinicWindow::editPatient(const QModelIndex &row)
+{
+    const bool editing = row.isValid();
+    PatientEditor editor(*patients, row, this);
+    if (editor.exec() == QDialog::Accepted)
+        refreshPatients(editing ? QStringLiteral("患者资料已更新。") : QStringLiteral("患者已建档。"));
+}
+
+void ClinicWindow::deletePatient()
+{
+    const QModelIndex row = patientTable->currentIndex();
+    if (!row.isValid())
+        return;
+
+    const auto id = row.sibling(row.row(), PatientModel::Id).data().toLongLong();
+    const QString name = row.sibling(row.row(), PatientModel::Name).data().toString();
+    QMessageBox confirmation(QMessageBox::Question, QStringLiteral("确认删除"),
+        QStringLiteral("删除患者「%1」（编号 %2）？").arg(name).arg(id),
+        QMessageBox::Yes | QMessageBox::Cancel, this);
+    confirmation.setTextFormat(Qt::PlainText);
+    confirmation.setDefaultButton(QMessageBox::Cancel);
+    confirmation.button(QMessageBox::Yes)->setText(QStringLiteral("删除"));
+    confirmation.button(QMessageBox::Cancel)->setText(QStringLiteral("取消"));
+    if (confirmation.exec() != QMessageBox::Yes)
+        return;
+
+    QString error;
+    if (!patients->remove(id, error)) {
+        patientStatus->setText(QStringLiteral("删除失败：%1").arg(error));
+        return;
+    }
+    refreshPatients(QStringLiteral("患者已删除。"));
 }

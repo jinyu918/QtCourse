@@ -19,7 +19,9 @@ public:
 private:
     void showLogin();
     void submitLogin();
-    void refreshPatients();
+    void refreshPatients(const QString &notice = QString());
+    void editPatient(const QModelIndex &row);
+    void deletePatient();
 
     Accounts accounts;
     bool setupRequired = false;
