@@ -2,6 +2,7 @@
 #include "window.h"
 
 #include <QComboBox>
+#include <QDateEdit>
 #include <QDialog>
 #include <QDir>
 #include <QLabel>
@@ -98,6 +99,8 @@ void ClinicTest::loginAndPatientWorkflow()
     QCOMPARE(stack->currentIndex(), 1);
 
     const QString testName = qEnvironmentVariable("CLINIC_TEST_NAME", QStringLiteral("测试患者"));
+    const QDate birthDate(1900, 1, 1);
+    const QString birthDateText = birthDate.toString(Qt::ISODate);
     const QString updatedName = testName + QStringLiteral("（复诊）");
     const auto dialog = [&window] { return window.findChild<QDialog *>("patientEditor"); };
     QTimer::singleShot(0, &window, [&] {
@@ -107,23 +110,39 @@ void ClinicTest::loginAndPatientWorkflow()
         auto *phone = editor->findChild<QLineEdit *>("patientPhone");
         auto *save = editor->findChild<QPushButton *>("savePatient");
         save->click();
-        const bool rejected = editor->isVisible();
-        if (rejected) {
+        const bool rejectedEmptyForm = editor->isVisible();
+        bool rejectedMissingBirthDate = false;
+        QString missingBirthDateMessage;
+        int countWithoutBirthDate = -1;
+        if (rejectedEmptyForm) {
             capture(*editor, "03-required-fields");
             name->setText(testName);
             card->setText("LAB-0001");
             phone->setText("13800000001");
-            capture(*editor, "04-add-form");
             save->click();
+            rejectedMissingBirthDate = editor->isVisible();
+            missingBirthDateMessage = editor->findChild<QLabel *>("loginStatus")->text();
+            countWithoutBirthDate = patientCount(connection);
+            if (rejectedMissingBirthDate) {
+                editor->findChild<QDateEdit *>()->setDate(birthDate);
+                capture(*editor, "04-add-form");
+                save->click();
+            }
         }
         if (editor->isVisible())
             editor->reject();
-        QVERIFY(rejected);
+        QVERIFY(rejectedEmptyForm);
+        QVERIFY(rejectedMissingBirthDate);
+        QCOMPARE(missingBirthDateMessage, QStringLiteral("请选择出生日期。"));
+        QCOMPARE(countWithoutBirthDate, 0);
     });
     add->click();
     QCOMPARE(patientCount(connection), 1);
     QCOMPARE(table->model()->rowCount(), 1);
     QCOMPARE(table->model()->index(0, PatientModel::Name).data().toString(), testName);
+    QCOMPARE(table->model()->index(0, PatientModel::Dob).data().toString(), birthDateText);
+    QCOMPARE(table->model()->index(0, PatientModel::Age).data().toInt(),
+             QDate::currentDate().year() - birthDate.year());
     capture(window, "05-added");
 
     QTimer::singleShot(0, &window, [&] {
@@ -131,6 +150,7 @@ void ClinicTest::loginAndPatientWorkflow()
         editor->findChild<QLineEdit *>("patientName")->setText(QStringLiteral("重复证件"));
         editor->findChild<QLineEdit *>("patientIdCard")->setText("lab-0001");
         editor->findChild<QLineEdit *>("patientPhone")->setText("13800000002");
+        editor->findChild<QDateEdit *>()->setDate(birthDate);
         editor->findChild<QPushButton *>("savePatient")->click();
         const bool rejected = editor->isVisible();
         if (rejected) {
@@ -168,9 +188,10 @@ void ClinicTest::loginAndPatientWorkflow()
     QCOMPARE(table->model()->index(0, PatientModel::Name).data().toString(), updatedName);
     ClinicDatabase independentReader;
     QVERIFY2(independentReader.open(path, error), qPrintable(error));
-    QSqlQuery persisted("SELECT name FROM patient", independentReader.connection());
+    QSqlQuery persisted("SELECT name, dob FROM patient", independentReader.connection());
     QVERIFY(persisted.next());
     QCOMPARE(persisted.value(0).toString(), updatedName);
+    QCOMPARE(persisted.value(1).toString(), birthDateText);
     persisted.finish();
     capture(window, "08-updated");
 

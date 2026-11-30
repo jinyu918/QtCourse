@@ -69,7 +69,11 @@ bool PatientModel::save(qlonglong id, const PatientEntry &entry, QString &error)
         error = QStringLiteral("请检查姓名和证件号码长度，以及手机号格式。");
         return false;
     }
-    if (!sexOptions().contains(entry.sex) || !entry.dob.isValid()
+    if (!entry.dob.isValid()) {
+        error = QStringLiteral("请选择出生日期。");
+        return false;
+    }
+    if (!sexOptions().contains(entry.sex)
         || entry.dob < QDate(1900, 1, 1) || entry.dob > QDate::currentDate()
         || !std::isfinite(entry.height) || entry.height < 0 || entry.height > 300
         || !std::isfinite(entry.weight) || entry.weight < 0 || entry.weight > 750) {

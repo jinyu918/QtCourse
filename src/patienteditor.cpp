@@ -9,6 +9,10 @@
 #include <QLineEdit>
 #include <QPushButton>
 
+namespace {
+const QDate unselectedBirthDate(1899, 12, 31);
+}
+
 PatientEditor::PatientEditor(PatientModel &model, const QModelIndex &row, QWidget *parent)
     : QDialog(parent), model(model),
       id(row.isValid() ? row.sibling(row.row(), PatientModel::Id).data().toLongLong() : 0)
@@ -28,10 +32,11 @@ PatientEditor::PatientEditor(PatientModel &model, const QModelIndex &row, QWidge
     idCard->setMaxLength(20);
     sex = new QComboBox;
     sex->addItems(PatientModel::sexOptions());
-    dob = new QDateEdit(QDate(2000, 1, 1));
+    dob = new QDateEdit(unselectedBirthDate);
     dob->setDisplayFormat("yyyy-MM-dd");
     dob->setCalendarPopup(true);
-    dob->setDateRange(QDate(1900, 1, 1), QDate::currentDate());
+    dob->setDateRange(unselectedBirthDate, QDate::currentDate());
+    dob->setSpecialValueText(QStringLiteral("请选择日期"));
     height = new QDoubleSpinBox;
     height->setRange(0, 300);
     height->setDecimals(1);
@@ -46,7 +51,7 @@ PatientEditor::PatientEditor(PatientModel &model, const QModelIndex &row, QWidge
     form->addRow(QStringLiteral("姓名 *"), name);
     form->addRow(QStringLiteral("证件号码 *"), idCard);
     form->addRow(QStringLiteral("性别"), sex);
-    form->addRow(QStringLiteral("出生日期"), dob);
+    form->addRow(QStringLiteral("出生日期 *"), dob);
     form->addRow(QStringLiteral("身高（cm）"), height);
     form->addRow(QStringLiteral("体重（kg）"), weight);
     form->addRow(QStringLiteral("手机号 *"), phone);
@@ -80,7 +85,8 @@ PatientEditor::PatientEditor(PatientModel &model, const QModelIndex &row, QWidge
 
 void PatientEditor::accept()
 {
-    const PatientEntry entry{name->text(), idCard->text(), sex->currentText(), dob->date(),
+    const QDate birthDate = dob->date() == unselectedBirthDate ? QDate() : dob->date();
+    const PatientEntry entry{name->text(), idCard->text(), sex->currentText(), birthDate,
                              height->value(), weight->value(), phone->text()};
     QString error;
     if (!model.save(id, entry, error)) {
