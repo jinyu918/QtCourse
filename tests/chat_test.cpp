@@ -2,22 +2,44 @@
 #include "protocol.h"
 #include "chatserver.h"
 #include "chatclient.h"
+#include "serverwindow.h"
+#include "clientwindow.h"
+#include <QtWidgets>
 #include <QTcpSocket>
 #include <QThread>
 #include <QJsonArray>
-#include <memory>
+
+class ClientEvents : public QObject
+{
+    Q_OBJECT
+signals:
+    void stateChanged(const QString &description, bool ready, bool busy);
+    void usersChanged(const QStringList &users);
+    void messageReceived(const QString &text);
+};
+
+class ServerEvents : public QObject
+{
+    Q_OBJECT
+signals:
+    void listeningChanged(bool listening, quint16 port);
+};
 
 class ClientHarness
 {
 public:
     QThread thread;
     ChatClient *client = new ChatClient;
-    QSignalSpy states{client, &ChatClient::stateChanged};
-    QSignalSpy lists{client, &ChatClient::usersChanged};
-    QSignalSpy messages{client, &ChatClient::messageReceived};
+    ClientEvents events;
+    QSignalSpy states{&events, &ClientEvents::stateChanged};
+    QSignalSpy lists{&events, &ClientEvents::usersChanged};
+    QSignalSpy messages{&events, &ClientEvents::messageReceived};
     ClientHarness()
     {
         client->moveToThread(&thread);
+        QObject::connect(client, &ChatClient::stateChanged, &events, &ClientEvents::stateChanged, Qt::QueuedConnection);
+        QObject::connect(client, &ChatClient::usersChanged, &events, &ClientEvents::usersChanged, Qt::QueuedConnection);
+        QObject::connect(client, &ChatClient::messageReceived, &events, &ClientEvents::messageReceived, Qt::QueuedConnection);
         QObject::connect(&thread, &QThread::finished, client, &QObject::deleteLater);
         thread.start();
     }
@@ -80,15 +102,18 @@ class ChatTest : public QObject
     Q_OBJECT
     QThread thread;
     ChatServer *server = nullptr;
+    ServerEvents *serverEvents = nullptr;
     quint16 port = 0;
 private slots:
     void init()
     {
         server = new ChatServer;
+        serverEvents = new ServerEvents;
         server->moveToThread(&thread);
+        connect(server, &ChatServer::listeningChanged, serverEvents, &ServerEvents::listeningChanged, Qt::QueuedConnection);
         connect(&thread, &QThread::finished, server, &QObject::deleteLater);
         thread.start();
-        QSignalSpy spy(server, &ChatServer::listeningChanged);
+        QSignalSpy spy(serverEvents, &ServerEvents::listeningChanged);
         QVERIFY(QMetaObject::invokeMethod(server, "start", Qt::QueuedConnection, Q_ARG(quint16, 0)));
         QTRY_COMPARE(spy.size(), 1);
         QVERIFY(spy.first().at(0).toBool());
@@ -99,6 +124,7 @@ private slots:
         QMetaObject::invokeMethod(server, "stop", Qt::BlockingQueuedConnection);
         thread.quit();
         QVERIFY(thread.wait(3000));
+        delete serverEvents;
     }
     void threeClientsBroadcastAndLeave()
     {
@@ -194,7 +220,7 @@ private slots:
         QTRY_VERIFY(client.ready());
         QMetaObject::invokeMethod(server, "stop", Qt::BlockingQueuedConnection);
         QTRY_VERIFY(client.idle());
-        QSignalSpy spy(server, &ChatServer::listeningChanged);
+        QSignalSpy spy(serverEvents, &ServerEvents::listeningChanged);
         QMetaObject::invokeMethod(server, "start", Qt::QueuedConnection, Q_ARG(quint16, port));
         QTRY_COMPARE(spy.size(), 1);
         QVERIFY(spy.first().at(0).toBool());
@@ -229,11 +255,13 @@ private slots:
     void occupiedPortReportsFailure()
     {
         QThread otherThread;
+        ServerEvents events;
         auto *other = new ChatServer;
         other->moveToThread(&otherThread);
         connect(&otherThread, &QThread::finished, other, &QObject::deleteLater);
         otherThread.start();
-        QSignalSpy spy(other, &ChatServer::listeningChanged);
+        connect(other, &ChatServer::listeningChanged, &events, &ServerEvents::listeningChanged, Qt::QueuedConnection);
+        QSignalSpy spy(&events, &ServerEvents::listeningChanged);
         QMetaObject::invokeMethod(other, "start", Qt::QueuedConnection, Q_ARG(quint16, port));
         QTRY_COMPARE(spy.size(), 1);
         const bool active = spy.first().at(0).toBool();
@@ -241,6 +269,70 @@ private slots:
         otherThread.quit();
         QVERIFY(otherThread.wait(3000));
         QVERIFY(!active);
+    }
+    void widgetWorkflow()
+    {
+        ServerWindow serverWindow;
+        ClientWindow a, b, c;
+        serverWindow.show();
+        a.show();
+        b.show();
+        c.show();
+        auto *toggle = serverWindow.findChild<QPushButton *>("serverToggle");
+        auto *serverPort = serverWindow.findChild<QSpinBox *>();
+        serverPort->setValue(port);
+        QMetaObject::invokeMethod(server, "stop", Qt::BlockingQueuedConnection);
+        const auto capture = [](QWidget &window, const QString &file) {
+            const auto directory = qEnvironmentVariable("CHAT_CAPTURE_DIR");
+            if (!directory.isEmpty()) {
+                QDir().mkpath(directory);
+                QVERIFY(window.grab().save(directory + "/" + file + ".png"));
+            }
+        };
+        capture(serverWindow, "01-server-interface");
+        capture(a, "02-client-interface");
+        QTest::mouseClick(toggle, Qt::LeftButton);
+        QTRY_COMPARE(toggle->text(), QStringLiteral("停止服务"));
+        const QList<ClientWindow *> clients{&a, &b, &c};
+        const QStringList names{QStringLiteral("马锦润"), "2024414300220", QStringLiteral("测试用户三")};
+        for (int i = 0; i < clients.size(); ++i) {
+            auto *client = clients.at(i);
+            client->findChild<QSpinBox *>()->setValue(port);
+            client->findChild<QLineEdit *>("nickname")->setText(names.at(i));
+            QTest::mouseClick(client->findChild<QPushButton *>("connectionToggle"), Qt::LeftButton);
+            QTRY_VERIFY(client->findChild<QLineEdit *>("messageInput")->isEnabled());
+        }
+        for (auto *client : clients)
+            QTRY_COMPARE(client->findChild<QListWidget *>("onlineUsers")->count(), 3);
+        capture(serverWindow, "03-server-three-users");
+        auto *input = a.findChild<QLineEdit *>("messageInput");
+        input->setText(QStringLiteral("大家好，我是马锦润，学号2024414300220。"));
+        QTest::keyClick(input, Qt::Key_Return);
+        for (auto *client : clients)
+            QTRY_VERIFY(client->findChild<QPlainTextEdit *>("messages")->toPlainText().contains(QStringLiteral("学号2024414300220")));
+        capture(a, "04-client-broadcast");
+        capture(b, "05-client-receive");
+        capture(c, "06-client-third");
+        QTest::mouseClick(b.findChild<QPushButton *>("connectionToggle"), Qt::LeftButton);
+        QTRY_COMPARE(a.findChild<QListWidget *>("onlineUsers")->count(), 2);
+        capture(a, "07-user-leave");
+        capture(serverWindow, "08-server-log");
+        QTest::mouseClick(toggle, Qt::LeftButton);
+        QTRY_VERIFY(!a.findChild<QLineEdit *>("messageInput")->isEnabled());
+        QTRY_COMPARE(a.findChild<QListWidget *>("onlineUsers")->count(), 0);
+        capture(a, "09-server-disconnected");
+        QTest::mouseClick(toggle, Qt::LeftButton);
+        QTRY_COMPARE(toggle->text(), QStringLiteral("停止服务"));
+        QTest::mouseClick(a.findChild<QPushButton *>("connectionToggle"), Qt::LeftButton);
+        QTRY_VERIFY(a.findChild<QLineEdit *>("messageInput")->isEnabled());
+        QTRY_COMPARE(a.findChild<QListWidget *>("onlineUsers")->count(), 1);
+        capture(a, "10-reconnected");
+        const auto directory = qEnvironmentVariable("CHAT_CAPTURE_DIR");
+        if (!directory.isEmpty()) {
+            QFile file(directory + "/server-events.txt");
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(serverWindow.findChild<QPlainTextEdit *>("serverLog")->toPlainText().toUtf8());
+        }
     }
     void fragmentedAndCoalescedFrames()
     {
