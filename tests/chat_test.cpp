@@ -161,6 +161,87 @@ private slots:
         QTRY_VERIFY(!a.messages.isEmpty());
         QVERIFY(!a.ready());
     }
+    void rapidMessagesReachEveryClientExactlyOnce()
+    {
+        Peer a, b, c;
+        a.join(port, "alice");
+        b.join(port, "bob");
+        c.join(port, "carol");
+        QTRY_COMPARE(c.users().size(), 3);
+        const QList<Peer *> peers{&a, &b, &c};
+        for (int n = 0; n < 50; ++n) {
+            for (int i = 0; i < peers.size(); ++i)
+                peers.at(i)->socket.write(Protocol::encode({{"type", "chat"},
+                    {"text", QString("burst-%1-%2").arg(i).arg(n)}}));
+        }
+        for (auto *peer : peers) {
+            QTRY_COMPARE(peer->chats(), 150);
+            QSet<QString> ids, texts;
+            for (const auto &message : peer->received) {
+                if (message.value("type") == "chat") {
+                    ids.insert(message.value("id").toString());
+                    texts.insert(message.value("text").toString());
+                }
+            }
+            QCOMPARE(ids.size(), 150);
+            QCOMPARE(texts.size(), 150);
+        }
+    }
+    void serverRestartAndClientReconnect()
+    {
+        ClientHarness client;
+        client.open(port, "alice");
+        QTRY_VERIFY(client.ready());
+        QMetaObject::invokeMethod(server, "stop", Qt::BlockingQueuedConnection);
+        QTRY_VERIFY(client.idle());
+        QSignalSpy spy(server, &ChatServer::listeningChanged);
+        QMetaObject::invokeMethod(server, "start", Qt::QueuedConnection, Q_ARG(quint16, port));
+        QTRY_COMPARE(spy.size(), 1);
+        QVERIFY(spy.first().at(0).toBool());
+        client.open(port, "alice");
+        QTRY_VERIFY(client.ready());
+        client.messages.clear();
+        QMetaObject::invokeMethod(client.client, "sendMessage", Qt::QueuedConnection,
+                                  Q_ARG(QString, "after restart"));
+        QTRY_VERIFY(!client.messages.isEmpty());
+        QVERIFY(client.messages.last().at(0).toString().endsWith("alice：after restart"));
+        QTRY_COMPARE(client.lists.last().at(0).toStringList(), (QStringList{"alice"}));
+    }
+    void fragmentedNetworkFrameAndInvalidState()
+    {
+        Peer a, invalid;
+        a.join(port, "alice");
+        QTRY_COMPARE(a.users().size(), 1);
+        const auto data = Protocol::encode({{"type", "chat"}, {"text", "split"}});
+        a.socket.write(data.left(5));
+        a.socket.flush();
+        QTest::qWait(30);
+        QCOMPARE(a.chats(), 0);
+        a.socket.write(data.mid(5) + Protocol::encode({{"type", "chat"}, {"text", "next"}}));
+        QTRY_COMPARE(a.chats(), 2);
+        invalid.socket.connectToHost(QHostAddress::LocalHost, port);
+        QVERIFY(invalid.socket.waitForConnected(2000));
+        invalid.socket.write(Protocol::encode({{"type", "chat"}, {"text", "without login"}}));
+        QTRY_COMPARE(invalid.socket.state(), QAbstractSocket::UnconnectedState);
+        a.socket.write(Protocol::encode({{"type", "chat"}, {"text", "still alive"}}));
+        QTRY_COMPARE(a.chats(), 3);
+    }
+    void occupiedPortReportsFailure()
+    {
+        QThread otherThread;
+        auto *other = new ChatServer;
+        other->moveToThread(&otherThread);
+        connect(&otherThread, &QThread::finished, other, &QObject::deleteLater);
+        otherThread.start();
+        QSignalSpy spy(other, &ChatServer::listeningChanged);
+        QMetaObject::invokeMethod(other, "start", Qt::QueuedConnection, Q_ARG(quint16, port));
+        QTRY_COMPARE(spy.size(), 1);
+        const bool active = spy.first().at(0).toBool();
+        QMetaObject::invokeMethod(other, "stop", Qt::BlockingQueuedConnection);
+        otherThread.quit();
+        QVERIFY(otherThread.wait(3000));
+        QVERIFY(!active);
+    }
     void fragmentedAndCoalescedFrames()
     {
         Protocol::Decoder decoder;
