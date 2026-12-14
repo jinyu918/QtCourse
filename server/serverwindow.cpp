@@ -1,4 +1,5 @@
 #include "serverwindow.h"
+#include "chatserver.h"
 #include <QtWidgets>
 
 ServerWindow::ServerWindow(QWidget *parent) : QWidget(parent)
@@ -33,4 +34,40 @@ ServerWindow::ServerWindow(QWidget *parent) : QWidget(parent)
     split->setStretchFactor(0, 3);
     layout->addWidget(split);
     layout->addWidget(new QLabel(QStringLiteral("网络通信在独立工作线程中运行。默认端口 45454。")));
+    networkThread = new QThread(this);
+    worker = new ChatServer;
+    worker->moveToThread(networkThread);
+    connect(networkThread, &QThread::finished, worker, &QObject::deleteLater);
+    connect(this, &ServerWindow::startRequested, worker, &ChatServer::start);
+    connect(this, &ServerWindow::stopRequested, worker, &ChatServer::stop);
+    connect(worker, &ChatServer::logged, this, [this](const QString &text) {
+        log->appendPlainText(QTime::currentTime().toString("HH:mm:ss.zzz ") + text);
+    });
+    connect(worker, &ChatServer::usersChanged, this, [this](const QStringList &names) {
+        users->clear();
+        users->addItems(names);
+        users->setToolTip(QStringLiteral("在线人数：%1").arg(names.size()));
+    });
+    connect(worker, &ChatServer::listeningChanged, this, [this](bool active, quint16 actualPort) {
+        listening = active;
+        toggle->setEnabled(true);
+        toggle->setText(active ? QStringLiteral("停止服务") : QStringLiteral("启动服务"));
+        port->setEnabled(!active);
+        status->setText(active ? QStringLiteral("正在监听 :%1").arg(actualPort) : QStringLiteral("已停止"));
+    });
+    connect(toggle, &QPushButton::clicked, this, [this] {
+        toggle->setEnabled(false);
+        if (listening)
+            emit stopRequested();
+        else
+            emit startRequested(quint16(port->value()));
+    });
+    networkThread->start();
+}
+
+ServerWindow::~ServerWindow()
+{
+    QMetaObject::invokeMethod(worker, "stop", Qt::BlockingQueuedConnection);
+    networkThread->quit();
+    networkThread->wait();
 }

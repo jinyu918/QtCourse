@@ -1,10 +1,113 @@
 #include <QtTest>
 #include "protocol.h"
+#include "chatserver.h"
+#include <QTcpSocket>
+#include <QThread>
+#include <QJsonArray>
+#include <memory>
+
+class Peer : public QObject
+{
+public:
+    QTcpSocket socket;
+    Protocol::Decoder decoder;
+    QVector<QJsonObject> received;
+    Peer()
+    {
+        connect(&socket, &QTcpSocket::readyRead, this, [this] {
+            QVERIFY(decoder.feed(socket.readAll(), received));
+        });
+    }
+    void join(quint16 port, const QString &name)
+    {
+        socket.connectToHost(QHostAddress::LocalHost, port);
+        QVERIFY(socket.waitForConnected(2000));
+        socket.write(Protocol::encode({{"type", "join"}, {"name", name}}));
+    }
+    QStringList users() const
+    {
+        for (int i = received.size() - 1; i >= 0; --i) {
+            if (received.at(i).value("type") == "users") {
+                QStringList names;
+                for (const auto &name : received.at(i).value("names").toArray())
+                    names.append(name.toString());
+                return names;
+            }
+        }
+        return {};
+    }
+    int chats() const
+    {
+        int count = 0;
+        for (const auto &message : received)
+            count += message.value("type") == "chat";
+        return count;
+    }
+};
 
 class ChatTest : public QObject
 {
     Q_OBJECT
+    QThread thread;
+    ChatServer *server = nullptr;
+    quint16 port = 0;
 private slots:
+    void init()
+    {
+        server = new ChatServer;
+        server->moveToThread(&thread);
+        connect(&thread, &QThread::finished, server, &QObject::deleteLater);
+        thread.start();
+        QSignalSpy spy(server, &ChatServer::listeningChanged);
+        QVERIFY(QMetaObject::invokeMethod(server, "start", Qt::QueuedConnection, Q_ARG(quint16, 0)));
+        QTRY_COMPARE(spy.size(), 1);
+        QVERIFY(spy.first().at(0).toBool());
+        port = quint16(spy.first().at(1).toUInt());
+    }
+    void cleanup()
+    {
+        QMetaObject::invokeMethod(server, "stop", Qt::BlockingQueuedConnection);
+        thread.quit();
+        QVERIFY(thread.wait(3000));
+    }
+    void threeClientsBroadcastAndLeave()
+    {
+        Peer a, b, c;
+        a.join(port, "alice");
+        b.join(port, "bob");
+        c.join(port, "carol");
+        const QStringList names{"alice", "bob", "carol"};
+        QTRY_COMPARE(a.users(), names);
+        QTRY_COMPARE(b.users(), names);
+        QTRY_COMPARE(c.users(), names);
+        a.socket.write(Protocol::encode({{"type", "chat"}, {"text", "hello everyone"}}));
+        QTRY_COMPARE(a.chats(), 1);
+        QTRY_COMPARE(b.chats(), 1);
+        QTRY_COMPARE(c.chats(), 1);
+        b.socket.write(Protocol::encode({{"type", "leave"}}));
+        QTRY_COMPARE(b.socket.state(), QAbstractSocket::UnconnectedState);
+        QTRY_COMPARE(a.users(), (QStringList{"alice", "carol"}));
+        QTRY_COMPARE(c.users(), a.users());
+        c.socket.abort();
+        QTRY_COMPARE(a.users(), (QStringList{"alice"}));
+    }
+    void rejectsDuplicateAndMalformedWithoutAffectingOthers()
+    {
+        Peer a, duplicate, malformed;
+        a.join(port, "alice");
+        QTRY_COMPARE(a.users().size(), 1);
+        duplicate.join(port, "alice");
+        QTRY_COMPARE(duplicate.socket.state(), QAbstractSocket::UnconnectedState);
+        QVERIFY(!duplicate.received.isEmpty());
+        QCOMPARE(duplicate.received.first().value("type").toString(), QString("error"));
+        malformed.join(port, "bob");
+        QTRY_COMPARE(a.users().size(), 2);
+        malformed.socket.write("{broken}\n");
+        QTRY_COMPARE(malformed.socket.state(), QAbstractSocket::UnconnectedState);
+        QTRY_COMPARE(a.users(), (QStringList{"alice"}));
+        a.socket.write(Protocol::encode({{"type", "chat"}, {"text", "still alive"}}));
+        QTRY_COMPARE(a.chats(), 1);
+    }
     void fragmentedAndCoalescedFrames()
     {
         Protocol::Decoder decoder;
