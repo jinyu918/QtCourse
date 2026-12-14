@@ -2,6 +2,9 @@ param([switch]$Test)
 $ErrorActionPreference = 'Stop'
 $taskQt = 'D:\Qt\Qt5.12.11'
 $taskDrive = 'Q:'
+$taskParent = Split-Path -Parent $PSScriptRoot
+$taskProject = Split-Path -Leaf $PSScriptRoot
+$taskSource = "Q:\$taskProject"
 $taskPreviousEncoding = [Console]::OutputEncoding
 try {
     [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(936)
@@ -9,19 +12,19 @@ try {
 } finally {
     [Console]::OutputEncoding = $taskPreviousEncoding
 }
-if ($taskMapping -and $taskMapping.Trim() -ne "Q:\: => $PSScriptRoot") {
+if ($taskMapping -and $taskMapping.Trim() -ne "Q:\: => $taskParent") {
     throw 'Q: is already mapped to another directory. Choose an unused drive in build.ps1.'
 }
 if (-not $taskMapping) {
     if (Test-Path 'Q:\') { throw 'Q: is already in use.' }
-    subst $taskDrive $PSScriptRoot
+    subst $taskDrive $taskParent
     if ($LASTEXITCODE -ne 0) { throw 'Cannot map the source directory.' }
 }
 $env:Path = "$taskQt\Tools\mingw730_64\bin;$taskQt\5.12.11\mingw73_64\bin;" + $env:Path
-New-Item -ItemType Directory -Path 'Q:\build-qt' -Force | Out-Null
-Push-Location 'Q:\build-qt'
+New-Item -ItemType Directory -Path "$taskSource\build-qt" -Force | Out-Null
+Push-Location "$taskSource\build-qt"
 try {
-    & qmake.exe ..\ChatRoom.pro
+    & qmake.exe -r ..\ChatRoom.pro
     if ($LASTEXITCODE -ne 0) { throw 'qmake failed.' }
     & mingw32-make.exe -j4
     if ($LASTEXITCODE -ne 0) { throw 'Build failed. Close running ChatServer and ChatClient windows before rebuilding.' }

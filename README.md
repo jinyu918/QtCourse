@@ -2,9 +2,9 @@
 
 Qt 5.12.11、MinGW 7.3 64 位，qmake subdirs 工程。必做功能包括多客户端登录、广播、在线名单同步、主动退出、断线提示及重新连接。私聊与线程池选做功能未实现。
 
-在 PowerShell 中执行 `./build.ps1 -Test` 构建并运行 Qt Test。脚本将当前目录映射到 Q:，避开旧版 qmake 对中文路径的处理问题；Q: 已用于其他目录时会明确报错。Qt 安装路径在脚本开头。重新编译前先关闭正在运行的程序。
+在 PowerShell 中执行 `./build.ps1 -Test` 构建并运行 Qt Test。脚本将工程的父目录映射到 Q:，通过 `Q:\lab4` 访问源码，避开旧版 qmake 对中文路径的处理问题；Q: 已用于其他目录时会明确报错。Qt 安装路径在脚本开头。重新编译前先关闭正在运行的程序。
 
-Qt Creator 打开 `Q:\ChatRoom.pro`，选择 `Desktop Qt 5.12.11 MinGW 64-bit`。也可导入 `Q:\build-qt` 中已生成的构建配置。构建目录必须使用英文路径。
+Qt Creator 打开 `Q:\lab4\ChatRoom.pro`，选择 `Desktop Qt 5.12.11 MinGW 64-bit`。也可导入 `Q:\lab4\build-qt` 中已生成的构建配置。构建目录必须使用英文路径。使用工程父目录映射，让项目位于盘符下的子目录，避免旧版 Qt Creator 在盘符根目录解析工程时出现异常。
 
 启动 `build-qt/server/release/ChatServer.exe`，单击“启动服务”；然后多次启动 `build-qt/client/release/ChatClient.exe`，填写不同昵称并连接。默认地址 127.0.0.1，端口 45454。运行前把 Qt 的 `mingw73_64/bin` 加入当前进程的 PATH，或从 Qt Creator 启动。聊天消息仅在收到服务器广播后显示，发送者也只显示一次。
 
