@@ -1,10 +1,40 @@
 #include <QtTest>
 #include "protocol.h"
 #include "chatserver.h"
+#include "chatclient.h"
 #include <QTcpSocket>
 #include <QThread>
 #include <QJsonArray>
 #include <memory>
+
+class ClientHarness
+{
+public:
+    QThread thread;
+    ChatClient *client = new ChatClient;
+    QSignalSpy states{client, &ChatClient::stateChanged};
+    QSignalSpy lists{client, &ChatClient::usersChanged};
+    QSignalSpy messages{client, &ChatClient::messageReceived};
+    ClientHarness()
+    {
+        client->moveToThread(&thread);
+        QObject::connect(&thread, &QThread::finished, client, &QObject::deleteLater);
+        thread.start();
+    }
+    ~ClientHarness()
+    {
+        QMetaObject::invokeMethod(client, "close", Qt::BlockingQueuedConnection);
+        thread.quit();
+        thread.wait();
+    }
+    void open(quint16 port, const QString &name)
+    {
+        QMetaObject::invokeMethod(client, "open", Qt::QueuedConnection,
+                                  Q_ARG(QString, "127.0.0.1"), Q_ARG(quint16, port), Q_ARG(QString, name));
+    }
+    bool ready() const { return !states.isEmpty() && states.last().at(1).toBool(); }
+    bool idle() const { return !states.isEmpty() && !states.last().at(2).toBool(); }
+};
 
 class Peer : public QObject
 {
@@ -107,6 +137,29 @@ private slots:
         QTRY_COMPARE(a.users(), (QStringList{"alice"}));
         a.socket.write(Protocol::encode({{"type", "chat"}, {"text", "still alive"}}));
         QTRY_COMPARE(a.chats(), 1);
+    }
+    void clientRoundTripAndConnectionFailure()
+    {
+        ClientHarness a, b;
+        a.open(port, "alice");
+        b.open(port, "bob");
+        QTRY_VERIFY(a.ready());
+        QTRY_VERIFY(b.ready());
+        QTRY_COMPARE(a.lists.last().at(0).toStringList().size(), 2);
+        QMetaObject::invokeMethod(a.client, "sendMessage", Qt::QueuedConnection, Q_ARG(QString, "hello"));
+        QTRY_COMPARE(a.messages.size(), 1);
+        QTRY_COMPARE(b.messages.size(), 1);
+        QVERIFY(a.messages.first().at(0).toString().endsWith("alice：hello"));
+        QMetaObject::invokeMethod(a.client, "close", Qt::QueuedConnection);
+        QTRY_VERIFY(a.idle());
+        QTRY_COMPARE(b.lists.last().at(0).toStringList(), (QStringList{"bob"}));
+        QMetaObject::invokeMethod(server, "stop", Qt::BlockingQueuedConnection);
+        QTRY_VERIFY(b.idle());
+        a.messages.clear();
+        a.open(port, "alice");
+        QTRY_VERIFY(a.idle());
+        QTRY_VERIFY(!a.messages.isEmpty());
+        QVERIFY(!a.ready());
     }
     void fragmentedAndCoalescedFrames()
     {
